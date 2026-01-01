@@ -16,6 +16,7 @@ import {
 } from "@/src/features/payment-banner";
 import { ResizableContent } from "../components/ResizableContent";
 import { ThemeToggle } from "@/src/features/theming/ThemeToggle";
+import { AssistantChatWidget } from "@/src/features/assistants/components/AssistantChatWidget";
 import type { Session } from "next-auth";
 import type { NavigationItem } from "@/src/components/layouts/utilities/routes";
 import type { RouteGroup } from "@/src/components/layouts/routes";
@@ -109,6 +110,7 @@ export function AuthenticatedLayout({
                 <ResizableContent>{children}</ResizableContent>
                 <Toaster visibleToasts={1} />
                 <CommandMenu mainNavigation={navigation.navigation} />
+                <AssistantChatWidget />
               </SidebarInset>
             </div>
           </div>

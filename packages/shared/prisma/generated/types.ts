@@ -389,6 +389,22 @@ export type CommentReaction = {
   emoji: string;
   created_at: Generated<Timestamp>;
 };
+export type Conversation = {
+  id: string;
+  project_id: string;
+  user_id: string;
+  title: string | null;
+  created_at: Generated<Timestamp>;
+  updated_at: Timestamp;
+};
+export type ConversationMessage = {
+  id: string;
+  conversation_id: string;
+  role: string;
+  content: string;
+  trace_id: string | null;
+  created_at: Generated<Timestamp>;
+};
 export type CronJobs = {
   name: string;
   last_run: Timestamp | null;
@@ -952,6 +968,8 @@ export type DB = {
   cloud_spend_alerts: CloudSpendAlert;
   comment_reactions: CommentReaction;
   comments: Comment;
+  conversation_messages: ConversationMessage;
+  conversations: Conversation;
   cron_jobs: CronJobs;
   dashboard_widgets: DashboardWidget;
   dashboards: Dashboard;
