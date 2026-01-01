@@ -1,0 +1,533 @@
+---
+description: Arquitectura general, estructura de módulos, y reglas de desarrollo de Langfuse
+globs: 
+alwaysApply: true
+---
+
+# Arquitectura y Estructura del Proyecto Langfuse
+
+Este documento define la arquitectura, estructura de módulos, y reglas de trabajo para el proyecto Langfuse. Sigue estas reglas al hacer modificaciones para mantener la consistencia y respetar la arquitectura actual.
+
+## Visión General del Proyecto
+
+Langfuse es una plataforma de ingeniería LLM open source que ayuda a los equipos a desarrollar, monitorear, evaluar y depurar aplicaciones de IA. El proyecto principal está en este repositorio (aplicación web y worker), mientras que los SDKs de Python y JS están en repositorios separados.
+
+### Stack Tecnológico Principal
+
+- **Frontend/Backend**: Next.js 14 (Pages Router)
+- **API Type-Safe**: tRPC para comunicación frontend-backend
+- **API Pública**: REST API con OpenAPI spec (Fern)
+- **Autenticación**: NextAuth.js / Auth.js
+- **Base de Datos**: 
+  - PostgreSQL (OLTP - datos transaccionales) con Prisma ORM
+  - ClickHouse (OLAP - datos de observabilidad)
+- **Cache/Queue**: Redis/Valkey
+- **Storage**: S3/MinIO para archivos y eventos raw
+- **Worker**: Express.js con BullMQ para procesamiento asíncrono
+- **Validación**: Zod v4 (siempre importar desde `zod/v4`)
+- **Estilos**: Tailwind CSS con CSS variables para theming
+- **Componentes UI**: shadcn/ui (Radix UI primitives)
+- **Estado**: TanStack Query (React Query) + tRPC
+
+## Estructura del Monorepo
+
+Este es un **monorepo Turborepo + pnpm** con los siguientes paquetes principales:
+
+```
+langfuse/
+├── web/                          # Aplicación Next.js 14 (Frontend + Backend APIs)
+│   ├── src/
+│   │   ├── features/            # Módulos de features organizados por dominio
+│   │   ├── components/          # Componentes UI reutilizables (shadcn/ui)
+│   │   ├── pages/               # Páginas Next.js (Pages Router)
+│   │   ├── server/              # tRPC API routes y lógica del servidor
+│   │   └── styles/              # Estilos globales (globals.css)
+│   └── public/                  # Assets estáticos
+│
+├── worker/                       # Express.js background job processor
+│   └── src/
+│       ├── queues/              # BullMQ job queues
+│       ├── services/            # Servicios de procesamiento asíncrono
+│       └── backgroundMigrations/ # Migraciones en background
+│
+├── packages/
+│   ├── shared/                  # Código compartido entre web y worker
+│   │   ├── prisma/             # Schema y migraciones de PostgreSQL
+│   │   ├── clickhouse/         # Schema y migraciones de ClickHouse
+│   │   └── src/
+│   │       ├── domain/         # Objetos de dominio (traces, observations, scores)
+│   │       ├── server/         # Servicios, queries, repositorios compartidos
+│   │       ├── features/       # Lógica de features compartida
+│   │       └── utils/          # Utilidades compartidas
+│   ├── config-eslint/          # Configuración ESLint compartida
+│   └── config-typescript/      # Configuración TypeScript compartida
+│
+├── ee/                          # Enterprise Edition (features con licencia separada)
+├── fern/                        # API documentation y OpenAPI specs
+└── scripts/                     # Scripts de desarrollo y deployment
+```
+
+## Arquitectura por Capas
+
+Langfuse utiliza una arquitectura de **tres capas** con dos puntos de entrada principales:
+
+### 1. Capa de API (Entry Points)
+
+#### a) tRPC API (Frontend interno)
+- **Ubicación**: `web/src/server/api/`
+- **Ruta raíz**: `web/src/server/api/root.ts`
+- **Procedimientos**: 
+  - `publicProcedure`: Sin autenticación
+  - `protectedProcedure`: Requiere sesión autenticada
+  - `protectedProjectProcedure`: Requiere acceso al proyecto
+  - `protectedGetSessionProcedure`: Requiere sesión con acceso
+  - `adminProcedure`: Requiere API key de admin
+- **Uso**: Comunicación type-safe entre frontend y backend
+- **Middleware**: Manejo de errores, OpenTelemetry, validación con Zod
+
+#### b) Public REST API (Externa)
+- **Ubicación**: `web/src/pages/api/public/`
+- **Wrapper**: `withMiddlewares.ts` de `web/src/features/public-api/server/withMiddlewares.ts`
+- **Tipos**: Definidos en `web/src/features/public-api/types/` con Zod v4 `strict()`
+- **Documentación**: Fern API specs en `fern/apis/`
+- **Testing**: Tests E2E en `web/src/__tests__/async/`
+
+#### c) Worker (Procesamiento Asíncrono)
+- **Framework**: Express.js
+- **Sistema de Colas**: BullMQ con Redis
+- **Propósito**: 
+  - Ingesta de datos
+  - Evaluaciones
+  - Exports
+  - Integraciones
+  - Migraciones en background
+
+### 2. Capa de Servicios (Business Logic)
+
+- **Ubicación compartida**: `packages/shared/src/server/services/`
+- **Ejemplos**: `PromptService`, `DashboardService`, `StorageService`
+- **Patrón**: Clases estáticas o instancias con métodos de negocio
+- **Responsabilidad**: Lógica de negocio, validaciones, transformaciones
+
+### 3. Capa de Datos (Data Access)
+
+- **PostgreSQL**: Prisma ORM desde `packages/shared/src/db.ts`
+- **ClickHouse**: Cliente desde `packages/shared/src/server/clickhouse/`
+- **Repositorios**: `packages/shared/src/server/repositories/` (si existen)
+- **Queries**: `packages/shared/src/server/queries/`
+
+## Organización de Features/Módulos
+
+### Estructura de Features en `web/src/features/`
+
+Cada feature es un módulo autocontenido organizado por dominio. Estructura típica:
+
+```
+web/src/features/[feature-name]/
+├── components/              # Componentes React específicos del feature
+│   ├── [Component].tsx
+│   └── [subfolder]/        # Subcarpetas si es necesario
+├── hooks/                   # React hooks específicos del feature
+│   └── use[Something].ts
+├── server/                  # Backend del feature (tRPC router)
+│   ├── router.ts           # Router tRPC principal
+│   ├── actions.ts          # Acciones/operaciones (opcional)
+│   └── services.ts         # Servicios específicos (opcional)
+├── lib/                     # Utilidades y helpers del feature
+│   └── [utility].ts
+├── types.ts                 # Types TypeScript específicos
+├── utils.ts                 # Funciones utilitarias
+├── contexts/                # React contexts (si es necesario)
+└── README.md                # Documentación del feature (recomendado)
+```
+
+### Reglas para Features
+
+1. **Colocación**: Todo el código relacionado con un feature nuevo va en `web/src/features/[feature-name]/`
+2. **Separación de concerns**: 
+   - `components/`: UI/presentación
+   - `server/`: Lógica de backend (tRPC)
+   - `hooks/`: Lógica de frontend reutilizable
+   - `lib/`: Utilidades compartidas
+3. **Registro tRPC**: Agregar el router en `web/src/server/api/root.ts`
+4. **Naming**: Usar kebab-case para nombres de carpetas de features
+5. **Documentación**: Incluir README.md para features complejos
+
+### Ejemplos de Features Existentes
+
+- `datasets/`: Gestión de datasets y dataset runs
+- `prompts/`: Gestión de prompts (text y chat)
+- `evals/`: Sistema de evaluaciones
+- `score-analytics/`: Analytics de scores
+- `dashboard/`: Dashboards y widgets
+- `public-api/`: API pública REST
+
+## Patrones de Desarrollo
+
+### Crear un Nuevo Feature Full-Stack
+
+1. **Crear estructura de carpetas**:
+   ```bash
+   web/src/features/[feature-name]/
+   ├── components/
+   ├── hooks/
+   ├── server/
+   │   └── router.ts
+   └── types.ts
+   ```
+
+2. **Crear tRPC Router**:
+   ```typescript
+   // web/src/features/[feature-name]/server/router.ts
+   import { createTRPCRouter, protectedProjectProcedure } from "@/src/server/api/trpc";
+   import { z } from "zod/v4";
+   
+   export const [featureName]Router = createTRPCRouter({
+     get: protectedProjectProcedure
+       .input(z.object({ id: z.string() }))
+       .query(async ({ ctx, input }) => {
+         // Lógica aquí
+       }),
+     create: protectedProjectProcedure
+       .input(z.object({ name: z.string() }))
+       .mutation(async ({ ctx, input }) => {
+         // Lógica aquí
+       }),
+   });
+   ```
+
+3. **Registrar en root.ts**:
+   ```typescript
+   // web/src/server/api/root.ts
+   import { [featureName]Router } from "@/src/features/[feature-name]/server/router";
+   
+   export const appRouter = createTRPCRouter({
+     // ... otros routers
+     [featureName]: [featureName]Router,
+   });
+   ```
+
+4. **Crear componentes frontend**:
+   - Usar hooks de TanStack Query con tRPC
+   - Componentes en `components/`
+   - Hooks personalizados en `hooks/`
+
+### Crear una Nueva Public API Route
+
+1. **Definir tipos en Zod**:
+   ```typescript
+   // web/src/features/public-api/types/[feature].ts
+   import { z } from "zod/v4";
+   
+   export const [Feature]RequestSchema = z.object({
+     // campos
+   }).strict();
+   
+   export const [Feature]ResponseSchema = z.object({
+     // campos
+   }).strict();
+   ```
+
+2. **Crear route**:
+   ```typescript
+   // web/src/pages/api/public/v[version]/[feature].ts
+   import { withMiddlewares } from "@/src/features/public-api/server/withMiddlewares";
+   import { createAuthedAPIRoute } from "@/src/features/public-api/server/createAuthedAPIRoute";
+   import { [Feature]RequestSchema, [Feature]ResponseSchema } from "@/src/features/public-api/types/[feature]";
+   
+   export default withMiddlewares({
+     authentication: { required: true },
+   }, async (req, res) => {
+     return createAuthedAPIRoute({
+      req,
+      res,
+      inputSchema: [Feature]RequestSchema,
+      outputSchema: [Feature]ResponseSchema,
+      handler: async (input, ctx) => {
+        // Lógica aquí
+      },
+    });
+   });
+   ```
+
+3. **Agregar tests E2E**: Ver `web/src/__tests__/async/` para ejemplos
+4. **Actualizar Fern specs**: Agregar en `fern/apis/server/definition/`
+5. **Regenerar OpenAPI**: `npx fern-api generate --api server`
+
+### Crear un Nuevo Job en Worker
+
+1. **Definir tipo de job en queues.ts**:
+   ```typescript
+   // packages/shared/src/server/queues.ts
+   export type TQueueJobTypes = {
+     // ... tipos existentes
+     [JobName]: {
+       // payload del job
+     };
+   };
+   ```
+
+2. **Crear queue processor**:
+   ```typescript
+   // worker/src/queues/[queueName]Queue.ts
+   import { QueueName } from "@langfuse/shared/src/server";
+   
+   export const [queueName]QueueProcessor = async (job) => {
+     // Lógica del procesamiento
+   };
+   ```
+
+3. **Registrar en app.ts**:
+   ```typescript
+   // worker/src/app.ts
+   import { [queueName]QueueProcessor } from "./queues/[queueName]Queue";
+   
+   // Registrar processor
+   ```
+
+## Domain Layer (Capa de Dominio)
+
+### Objetos de Dominio Principales
+
+Los objetos de dominio más importantes están en `packages/shared/src/domain/`:
+
+- **traces.ts**: TraceDomain (esquema Zod para traces)
+- **observations.ts**: ObservationDomain
+- **scores.ts**: ScoreDomain
+- **prompts.ts**: PromptDomain
+- **datasets.ts**: DatasetDomain
+
+### Reglas para Domain Objects
+
+1. **Definir con Zod**: Todos los objetos de dominio usan Zod v4
+2. **Ubicación**: `packages/shared/src/domain/`
+3. **Exportar tipos**: Usar `z.infer<typeof Schema>` para TypeScript types
+4. **Validación**: Los schemas se usan para validación en runtime
+
+## Base de Datos
+
+### Dual Database System
+
+- **PostgreSQL**: Datos transaccionales (usuarios, proyectos, configuración)
+  - Schema: `packages/shared/prisma/schema.prisma`
+  - Migraciones: `packages/shared/prisma/migrations/`
+  - ORM: Prisma
+- **ClickHouse**: Datos analíticos (traces, observations, scores)
+  - Schema: `packages/shared/clickhouse/migrations/`
+  - Cliente: `packages/shared/src/server/clickhouse/`
+
+### Reglas de Base de Datos
+
+1. **Migraciones Prisma**: 
+   - Crear: `pnpm run db:migrate -- --name migration_name`
+   - Ejecutar desde: `packages/shared/`
+   - Nunca editar migraciones ya aplicadas
+
+2. **Migraciones ClickHouse**:
+   - Ubicación: `packages/shared/clickhouse/migrations/clustered/`
+   - Formato: `[NNNN]_[name].up.sql` y `.down.sql`
+
+3. **Foreign Keys**: 
+   - Pueden no estar definidas en el schema para permitir ingesta desordenada
+   - Las relaciones existen en el código de aplicación
+
+4. **Acceso a DB**:
+   - PostgreSQL: `prisma` desde `@langfuse/shared/src/db`
+   - ClickHouse: Cliente desde `@langfuse/shared/src/server/clickhouse`
+
+## Servicios Compartidos
+
+### Ubicación
+`packages/shared/src/server/services/`
+
+### Ejemplos de Servicios
+
+- **PromptService**: Gestión de prompts, resolución de dependencias, caching
+- **DashboardService**: Operaciones CRUD de dashboards
+- **StorageService**: Upload/download de archivos (S3/Azure/GCS)
+- **SlackService**: Integración con Slack
+
+### Patrón de Servicios
+
+- Clases estáticas o instancias con métodos estáticos
+- Lógica de negocio reutilizable
+- Pueden usar Prisma, ClickHouse, Redis, etc.
+- Exportar interfaces para testing
+
+## Componentes UI
+
+### Estructura de Componentes
+
+- **shadcn/ui**: `web/src/components/ui/` (componentes base)
+- **Componentes personalizados**: `web/src/components/` (naming generalizable)
+- **Componentes de feature**: `web/src/features/[feature]/components/`
+
+### Reglas de Componentes
+
+1. **shadcn/ui**: Usar componentes existentes cuando sea posible
+2. **Instalación**: Pedir al usuario instalar componentes shadcn si no existen
+3. **Naming**: Nombres generalizables para componentes reutilizables
+4. **Estilos**: Tailwind CSS con variables CSS para theming
+5. **Dark Mode**: Automático con next-themes (no usar prefijos `dark:` manualmente)
+
+### Theming y Colores
+
+- **CSS Variables**: Definidas en `web/src/styles/globals.css`
+- **Convención**: `--[name]` para background, `--[name]-foreground` para texto
+- **Valores HSL**: Usar HSL para colores
+- **Tailwind Config**: Reflejar variables en `tailwind.config.ts`
+
+## Testing
+
+### Estructura de Tests
+
+- **API Tests**: `web/src/__tests__/async/` (Jest)
+- **Sync Tests**: `web/src/__tests__/` (Jest)
+- **E2E Tests**: `web/src/__e2e__/` (Playwright)
+- **Worker Tests**: `worker/src/__tests__/` (Vitest)
+
+### Reglas de Testing
+
+1. **Independencia**: Cada test debe ser independiente y ejecutable en paralelo
+2. **No dependencias**: Tests no deben depender del resultado de otros tests
+3. **pruneDatabase**: Evitar en tests async
+4. **Base de datos de test**: Usar `.env.test` para aislamiento
+5. **Coverage**: Agregar tests para nuevas APIs y features
+
+### Comandos de Testing
+
+```bash
+# Web package (sync tests)
+pnpm test-sync --testPathPatterns="pattern" --testNamePattern="name"
+
+# Web package (async tests)
+pnpm test -- --testPathPatterns="pattern" --testNamePattern="name"
+
+# Worker package
+pnpm run test --filter=worker -- FILE.ts -t "test name"
+```
+
+## Convenciones de Código
+
+### TypeScript
+
+- **No `any`**: Evitar tipo `any`, usar tipos explícitos
+- **Zod v4**: Siempre importar desde `zod/v4`
+- **Types explícitos**: Preferir tipos explícitos sobre inferencia compleja
+
+### Naming Conventions
+
+- **Archivos**: kebab-case para archivos y carpetas
+- **Componentes**: PascalCase para componentes React
+- **Functions/Variables**: camelCase
+- **Types/Interfaces**: PascalCase
+- **Constants**: UPPER_SNAKE_CASE
+
+### Imports
+
+- **Aliases**: Usar `@/src/` para imports desde `web/src/`
+- **Shared**: `@langfuse/shared/src/` para código compartido
+- **Orden**: 
+  1. Imports externos
+  2. Imports internos (shared)
+  3. Imports locales (feature/components)
+
+### Commits
+
+- **Formato**: Conventional Commits
+- **Ejemplo**: `feat(prompts): add support for chat prompts`
+- **Tipos**: feat, fix, docs, style, refactor, test, chore
+
+## Comandos de Desarrollo
+
+### Setup Inicial
+
+```bash
+pnpm install
+pnpm run prepare  # Setup Husky hooks
+cp .env.dev.example .env
+pnpm run dx       # Setup completo (resetea DBs, instala deps, seed data)
+```
+
+### Desarrollo
+
+```bash
+pnpm run dev              # Inicia todos los servicios
+pnpm run dev:web          # Solo web app (localhost:3000)
+pnpm run dev:worker       # Solo worker
+```
+
+### Base de Datos
+
+```bash
+cd packages/shared
+pnpm run db:generate      # Generar modelos Prisma
+pnpm run db:migrate       # Ejecutar migraciones
+pnpm run db:reset         # Reset y reseed
+pnpm run db:seed          # Seed con datos de ejemplo
+```
+
+### Utilidades
+
+```bash
+pnpm run lint             # Lint todos los packages
+pnpm run lint:fix         # Fix automático de lint
+pnpm run format           # Formatear código (Prettier)
+pnpm run nuke             # Limpiar todo (node_modules, builds, DBs) ⚠️
+```
+
+## Flujos de Trabajo Específicos
+
+### Agregar un Nuevo Modelo LLM
+
+1. Actualizar `worker/src/constants/default-model-prices.json`
+2. Agregar migración para `models` y `prices` tables (hasta V3)
+3. Mantener orden por ID
+4. Actualizar `updated_at` con fecha ISO 8601 actual
+
+### Actualizar OpenAPI Specs
+
+1. Editar manualmente archivos en `fern/apis/`
+2. Regenerar: `npx fern-api generate --api server`
+3. Committear cambios generados
+
+### Banner Positioning
+
+- **Regla crítica**: Usar `top-banner-offset` en lugar de `top-0` para elementos `sticky`, `fixed`, o `absolute` con referencia global
+- **Utilities**: `h-screen-with-banner`, `min-h-screen-with-banner`, `pt-banner-offset`
+- **Razón**: Los banners del sistema (payment issues, maintenance) pueden empujar contenido
+
+## Enterprise Edition (EE)
+
+- **Ubicación**: `ee/`
+- **Licencia**: Separada (no MIT)
+- **Estructura**: Similar a features principales
+- **Acceso**: Verificar entitlements antes de usar features EE
+
+## Autorización y RBAC
+
+- **RBAC**: Ver `web/src/features/rbac/README.md`
+- **Entitlements**: Ver `web/src/features/entitlements/README.md`
+- **Procedures tRPC**: Usar `protectedProjectProcedure` con verificación de permisos
+- **Public API**: Usar `createAuthedAPIRoute` con verificación de API keys
+
+## Referencias Importantes
+
+- **README Principal**: `README.md`
+- **Contributing**: `CONTRIBUTING.md`
+- **CLAUDE.md**: `CLAUDE.md` (guía rápida)
+- **Domain Objects**: `packages/shared/src/domain/`
+- **Database Schema**: `packages/shared/prisma/schema.prisma`
+- **tRPC Root**: `web/src/server/api/root.ts`
+- **Global Styles**: `web/src/styles/globals.css`
+
+## Mejores Prácticas
+
+1. **Mantener separación de concerns**: UI, lógica, datos
+2. **Reutilizar código compartido**: Usar `packages/shared/` cuando sea posible
+3. **Type-safety**: Aprovechar TypeScript y Zod en todo momento
+4. **Testing**: Escribir tests para nuevas funcionalidades
+5. **Documentación**: Incluir README.md para features complejos
+6. **Consistencia**: Seguir patrones existentes en el codebase
+7. **Performance**: Considerar ClickHouse para datos analíticos, PostgreSQL para transaccionales
+8. **Seguridad**: Validar inputs con Zod, verificar permisos, usar procedimientos protegidos
