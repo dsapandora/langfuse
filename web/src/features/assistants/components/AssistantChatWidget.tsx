@@ -5,14 +5,7 @@ import { Button } from "@/src/components/ui/button";
 import { Card } from "@/src/components/ui/card";
 import { Textarea } from "@/src/components/ui/textarea";
 import { ScrollArea } from "@/src/components/ui/scroll-area";
-import {
-  MessageCircle,
-  X,
-  Send,
-  Loader2,
-  Plus,
-  History,
-} from "lucide-react";
+import { MessageCircle, X, Send, Loader2, Plus, History } from "lucide-react";
 import { api } from "@/src/utils/api";
 import useProjectIdFromURL from "@/src/hooks/useProjectIdFromURL";
 import { cn } from "@/src/utils/tailwind";
@@ -172,7 +165,7 @@ export function AssistantChatWidget() {
             {showConversationsList && (
               <div className="w-48 border-r bg-muted/30">
                 <ScrollArea className="h-full">
-                  <div className="p-2 space-y-1">
+                  <div className="space-y-1 p-2">
                     {conversations.length === 0 ? (
                       <p className="px-3 py-2 text-sm text-muted-foreground">
                         No conversations yet
@@ -183,13 +176,13 @@ export function AssistantChatWidget() {
                           key={conv.id}
                           onClick={() => handleSelectConversation(conv.id)}
                           className={cn(
-                            "w-full text-left px-3 py-2 rounded-md text-sm transition-colors",
+                            "w-full rounded-md px-3 py-2 text-left text-sm transition-colors",
                             currentConversationId === conv.id
                               ? "bg-primary text-primary-foreground"
                               : "hover:bg-accent",
                           )}
                         >
-                          <div className="font-medium truncate">
+                          <div className="truncate font-medium">
                             {conv.title || "New conversation"}
                           </div>
                           <div className="text-xs opacity-70">
@@ -223,7 +216,9 @@ export function AssistantChatWidget() {
                       key={message.id}
                       className={cn(
                         "flex",
-                        message.role === "user" ? "justify-end" : "justify-start",
+                        message.role === "user"
+                          ? "justify-end"
+                          : "justify-start",
                       )}
                     >
                       <div

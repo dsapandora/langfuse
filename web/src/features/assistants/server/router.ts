@@ -45,13 +45,13 @@ async function getAnthropicApiKey(projectId: string) {
   // Fallback to environment variable for development
   const envApiKey = process.env.ANTHROPIC_API_KEY;
   if (envApiKey) {
-      return {
-        secretKey: encrypt(envApiKey),
-        provider: "anthropic" as const,
-        adapter: LLMAdapter.Anthropic,
-        baseURL: undefined,
-        config: {},
-      };
+    return {
+      secretKey: encrypt(envApiKey),
+      provider: "anthropic" as const,
+      adapter: LLMAdapter.Anthropic,
+      baseURL: undefined,
+      config: {},
+    };
   }
 
   throw new TRPCError({
