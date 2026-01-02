@@ -17,6 +17,10 @@ import {
   logger,
   LLMAdapter,
   isLLMCompletionError,
+  type LLMToolDefinition,
+  type ToolCallResponse,
+  getTracesTableCount,
+  getObservationsTableCount,
 } from "@langfuse/shared/src/server";
 import { encrypt } from "@langfuse/shared/encryption";
 
@@ -62,19 +66,60 @@ async function getAnthropicApiKey(projectId: string) {
 }
 
 /**
+ * Get project statistics (traces and observations count)
+ */
+async function getProjectStats(projectId: string): Promise<{
+  tracesCount: number;
+  observationsCount: number;
+}> {
+  const [tracesCount, observationsCount] = await Promise.all([
+    getTracesTableCount({
+      projectId,
+      filter: [],
+      searchType: [],
+      limit: 1,
+      page: 0,
+    }),
+    getObservationsTableCount({
+      projectId,
+      filter: [],
+      searchType: [],
+      limit: 1,
+      page: 0,
+    }),
+  ]);
+
+  return {
+    tracesCount,
+    observationsCount,
+  };
+}
+
+/**
  * Convert conversation messages to ChatMessage format for LLM
- * Handles system messages, user messages, and assistant messages
+ * Handles system messages, user messages, assistant messages, and tool results
  */
 function formatMessagesForLLM(
   messages: Array<
     | { role: string; content: string }
     | { type: ChatMessageType; role: ChatMessageRole; content: string }
+    | {
+        type: ChatMessageType.ToolResult;
+        role: ChatMessageRole.Tool;
+        content: string;
+        toolCallId: string;
+      }
   >,
 ): ChatMessage[] {
   return messages.map((msg) => {
-    // If already formatted as ChatMessage (system message), return as-is
-    if ("type" in msg && msg.type === ChatMessageType.System) {
-      return msg as ChatMessage;
+    // If already formatted as ChatMessage (system message or tool result), return as-is
+    if ("type" in msg) {
+      if (
+        msg.type === ChatMessageType.System ||
+        msg.type === ChatMessageType.ToolResult
+      ) {
+        return msg as ChatMessage;
+      }
     }
 
     // Format user or assistant messages
@@ -267,9 +312,23 @@ export const assistantsRouter = createTRPCRouter({
             type: ChatMessageType.System,
             role: ChatMessageRole.System,
             content:
-              "You are an AI assistant integrated into Langfuse, an open-source LLM engineering platform. Langfuse helps teams develop, monitor, evaluate, and debug AI applications. You can help users understand how to use Langfuse features, analyze their traces and observations, and provide guidance on LLM engineering best practices.",
+              "You are an AI assistant integrated into Langfuse, an open-source LLM engineering platform. Langfuse helps teams develop, monitor, evaluate, and debug AI applications. You can help users understand how to use Langfuse features, analyze their traces and observations, and provide guidance on LLM engineering best practices. You have access to tools to get project statistics when needed.",
           }
         : null;
+
+      // Define available tools
+      const tools: LLMToolDefinition[] = [
+        {
+          name: "get_project_stats",
+          description:
+            "Get basic statistics about the project including total number of traces and observations. Use this when users ask about their project metrics, trace counts, or observation counts.",
+          parameters: {
+            type: "object",
+            properties: {},
+            required: [],
+          },
+        },
+      ];
 
       const allMessages = [
         ...(systemMessage ? [systemMessage] : []),
@@ -279,14 +338,14 @@ export const assistantsRouter = createTRPCRouter({
         })),
         { role: "user" as const, content: input.content },
       ];
-      const formattedMessages = formatMessagesForLLM(allMessages);
+      let formattedMessages = formatMessagesForLLM(allMessages);
 
       // Generate trace ID for this LLM call
       const traceId = randomBytes(16).toString("hex");
 
       try {
-        // Call LLM
-        const assistantResponse = await fetchLLMCompletion({
+        // Call LLM with tools
+        let assistantResponse = await fetchLLMCompletion({
           llmConnection: apiKey,
           messages: formattedMessages,
           modelParams: {
@@ -295,6 +354,7 @@ export const assistantsRouter = createTRPCRouter({
             adapter: LLMAdapter.Anthropic,
           },
           streaming: false,
+          tools,
           traceSinkParams: {
             targetProjectId: input.projectId,
             traceId,
@@ -307,10 +367,87 @@ export const assistantsRouter = createTRPCRouter({
           },
         });
 
-        const assistantContent =
-          typeof assistantResponse === "string"
-            ? assistantResponse
-            : JSON.stringify(assistantResponse);
+        // Handle tool calls if LLM requested to use a tool
+        if (
+          typeof assistantResponse !== "string" &&
+          "tool_calls" in assistantResponse &&
+          Array.isArray(assistantResponse.tool_calls) &&
+          assistantResponse.tool_calls.length > 0
+        ) {
+          // Execute tool calls (only support get_project_stats for now)
+          const toolCall = assistantResponse.tool_calls[0];
+          if (toolCall.name === "get_project_stats") {
+            const stats = await getProjectStats(input.projectId);
+            const toolResult = JSON.stringify(stats);
+
+            // Extract content from tool call response (could be string or array)
+            const toolCallContent =
+              typeof assistantResponse.content === "string"
+                ? assistantResponse.content
+                : "";
+
+            // Add tool call and result to messages
+            formattedMessages = [
+              ...formattedMessages,
+              {
+                type: ChatMessageType.AssistantToolCall,
+                role: ChatMessageRole.Assistant,
+                content: toolCallContent,
+                toolCalls: assistantResponse.tool_calls,
+              },
+              {
+                type: ChatMessageType.ToolResult,
+                role: ChatMessageRole.Tool,
+                content: toolResult,
+                toolCallId: toolCall.id,
+              },
+            ];
+
+            // Make final LLM call with tool results
+            assistantResponse = await fetchLLMCompletion({
+              llmConnection: apiKey,
+              messages: formattedMessages,
+              modelParams: {
+                provider: "anthropic",
+                model: DEFAULT_MODEL,
+                adapter: LLMAdapter.Anthropic,
+              },
+              streaming: false,
+              traceSinkParams: {
+                targetProjectId: input.projectId,
+                traceId,
+                traceName: `Assistant Message: ${input.conversationId.slice(0, 8)}`,
+                environment: LangfuseInternalTraceEnvironment.Assistant,
+                userId: ctx.session.user.id,
+                metadata: {
+                  conversation_id: input.conversationId,
+                },
+              },
+            });
+          }
+        }
+
+        // Extract content from response
+        // fetchLLMCompletion can return:
+        // - string: when no tools are used
+        // - ToolCallResponse object: when tools are used (has content and tool_calls)
+        let assistantContent: string;
+        if (typeof assistantResponse === "string") {
+          assistantContent = assistantResponse;
+        } else if (
+          typeof assistantResponse === "object" &&
+          assistantResponse !== null &&
+          "content" in assistantResponse
+        ) {
+          // Extract content from ToolCallResponse
+          assistantContent =
+            typeof assistantResponse.content === "string"
+              ? assistantResponse.content
+              : JSON.stringify(assistantResponse.content);
+        } else {
+          // Fallback: stringify the whole response
+          assistantContent = JSON.stringify(assistantResponse);
+        }
 
         // Save assistant message with trace ID
         const assistantMessage = await ctx.prisma.conversationMessage.create({
